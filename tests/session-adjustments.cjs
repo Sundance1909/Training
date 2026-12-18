@@ -20,12 +20,13 @@ function boot(initial){
  const localStorage={data:initial?JSON.stringify(initial):null,getItem(){return this.data},setItem(k,v){assert.equal(k,'peter-gym-v1');this.data=v}};
  const ctx={document,localStorage,window:{scrollY:0,scrollTo(){},addEventListener(){}},navigator:{},setInterval:()=>1,clearInterval(){},setTimeout:()=>1,confirm:()=>true,alert:m=>{throw Error(m)},console};
  vm.createContext(ctx);
- vm.runInContext(script.replace(/\}\)\(\);\s*$/, 'globalThis.api={state:()=>S,plan,nextWeight,changeWeight,tapSet,openAdjust,switchTo,suggestMax,renderHistory,save};})();'),ctx);
+ vm.runInContext(script.replace(/\}\)\(\);\s*$/, 'globalThis.api={state:()=>S,plan,sessionItems,openCardio,openExtra,removeExtra,nextWeight,changeWeight,tapSet,openAdjust,switchTo,suggestMax,renderHistory,save};})();'),ctx);
  return {a:ctx.api,el,read:()=>JSON.parse(localStorage.data)};
 }
 let base=boot();let state=base.read();
 state.history=[{cycle:0,week:1,day:'A',date:'2025-01-01T00:00:00.000Z',exercises:[{ex:'LP',heavy:false,reps:10,sets:2,w:100,log:[{r:10,w:100},{r:10,w:100}]}]}];
-delete state.adjustments; // existing v2 data, before this release
+delete state.adjustments; // existing v2 data, before the previous release
+delete state.extras;delete state.nextExtraId;delete state.cardio;
 let b=boot(state);let a=b.a;
 const originalPlan=JSON.stringify(a.state().program), originalMaxes=JSON.stringify(a.state().maxes);
 assert.deepEqual(b.read().history,state.history);
@@ -58,3 +59,54 @@ a.changeWeight(a.plan(1,'B')[0],1);a.switchTo(1,'C');assert.deepEqual(resumed.re
 const legacy={...state,v:1};delete legacy.program;
 const migrated=boot(legacy);assert.equal(migrated.read().v,2);assert.deepEqual(migrated.read().history,state.history);
 console.log('PASS: old storage and history, quick adjustments, actual set data, replacement, reload, next session, no plan mutation, max suggestions, v1 migration');
+
+const ev={preventDefault(){}};
+let c=boot(saved);let ca=c.a;
+assert.equal(c.el('finishBtn').disabled,true);
+assert.equal(c.el('app').children[1].attrs['aria-label'],'Cardio');
+ca.openCardio('elliptical');
+assert.equal(c.el('cardioLevelField').hidden,false);
+c.el('cardioMinutes').value='0';c.el('cardioLevel').value='6';
+c.el('cardioForm').onsubmit(ev);assert.equal(c.read().cardio.length,0);
+c.el('cardioMinutes').value='15.5';c.el('cardioForm').onsubmit(ev);
+assert.deepEqual(c.read().cardio,[{type:'elliptical',minutes:15.5,level:6}]);
+assert.equal(c.el('finishBtn').disabled,false);
+ca.openCardio('walk');assert.equal(c.el('cardioLevelField').hidden,true);
+c.el('cardioMinutes').value='12';c.el('cardioForm').onsubmit(ev);
+assert.deepEqual(c.read().cardio[1],{type:'walk',minutes:12});
+ca.openCardio('elliptical',0);c.el('cardioLevel').value='7';c.el('cardioForm').onsubmit(ev);
+assert.equal(c.read().cardio[0].level,7);
+ca.openCardio('elliptical');c.el('cardioMinutes').value='4';c.el('cardioForm').onsubmit(ev);
+assert.deepEqual(c.read().cardio[2],{type:'elliptical',minutes:4});
+ca.openCardio('elliptical',2);c.el('cardioRemove').onclick();assert.equal(c.read().cardio.length,2);
+function addExtra(name,sets,reps,weight,custom=true){
+  ca.openExtra();c.el('extraExercise').value=custom?'custom':'0';c.el('extraExercise').onchange();
+  c.el('extraCustom').value=name;c.el('extraSets').value=String(sets);c.el('extraReps').value=String(reps);c.el('extraWeight').value=String(weight);
+  c.el('extraForm').onsubmit(ev);
+}
+addExtra('Test extra',2,12,15);addExtra('LP',2,10,400,false);
+let ex=ca.sessionItems().filter(x=>x.extra);
+assert.equal(ex.length,2);assert.equal(ex[1].ex,'LP');
+ca.tapSet(ex[1],0);ca.removeExtra(ex[0]);
+ex=ca.sessionItems().filter(x=>x.extra);assert.equal(ex.length,1);assert.equal(ex[0].i,'extra-2');assert.equal(c.read().logs['extra-2'][0].w,400);
+ca.removeExtra(ex[0]);assert.equal(c.read().extras.length,1);
+addExtra('Test bodyweight',2,10,0);
+ex=ca.sessionItems().filter(x=>x.extra);assert.equal(ex[1].i,'extra-3');assert.equal(ex[1].w,0);
+ca.tapSet(ex[0],1);ca.tapSet(ex[1],0);
+const resumed2=boot(c.read());ca=resumed2.a;
+assert.equal(resumed2.read().cardio.length,2);
+assert.equal(ca.sessionItems().filter(x=>x.extra).length,2);
+assert.equal(resumed2.read().logs['extra-2'][1].w,400);
+resumed2.el('finishBtn').onclick();
+const after=resumed2.read();const logged=after.history.at(-1);
+assert.deepEqual(logged.cardio,[{type:'elliptical',minutes:15.5,level:7},{type:'walk',minutes:12}]);
+assert.equal(logged.exercises.find(x=>x.extra&&x.ex==='LP').log[0].w,400);
+assert.equal(logged.exercises.find(x=>x.extra&&x.ex==='Test bodyweight').log[0].w,0);
+assert.deepEqual(after.extras,[]);assert.deepEqual(after.cardio,[]);assert.equal(after.day,'C');
+assert.equal(ca.suggestMax('LP'),null);assert.deepEqual(after.program,saved.program);assert.deepEqual(after.maxes,saved.maxes);
+assert.deepEqual(after.history.slice(0,-1),saved.history);
+ca.renderHistory();
+ca.openCardio('walk');resumed2.el('cardioMinutes').value='3';resumed2.el('cardioForm').onsubmit(ev);
+assert.equal(resumed2.el('finishBtn').disabled,false);
+ca.switchTo(2,'A');assert.deepEqual(resumed2.read().cardio,[]);assert.deepEqual(resumed2.read().extras,[]);
+console.log('PASS: cardio top, durations, levels, cardio edits/removal, extra exercises, stable IDs, reload, history, reset, plan isolation and old workouts');
