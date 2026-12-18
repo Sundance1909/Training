@@ -162,6 +162,25 @@ h2.sec{font-family:var(--display);font-size:32px;margin:18px 0 6px}
 .savebar .btn{background:var(--plate);color:var(--plate-ink)}
 .savebar .btn.ghost{background:transparent;color:var(--bg);box-shadow:inset 0 0 0 1px rgba(255,255,255,.35)}
 .note{font-size:13px;color:var(--muted);margin:6px 0 0}
+.cardio-card{margin:12px 0 18px}
+.cardio-head,.strength-head{display:flex;justify-content:space-between;align-items:center;gap:10px}
+.cardio-head h2,.strength-head h2{font:700 28px/1.1 var(--display);margin:0}
+.cardio-head small{font-size:14px;color:var(--muted)}
+.cardio-buttons{display:flex;gap:8px;margin-top:12px}
+.cardio-buttons button{flex:1;min-height:48px}
+.cardio-entry{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:10px;padding-top:10px;border-top:1px solid var(--line)}
+.cardio-entry .btn{min-height:44px}
+.cardio-entry strong{font-size:16px;display:block}
+.cardio-entry small{font-size:14px;color:var(--muted)}
+.strength-head{margin:0 0 8px;flex-wrap:wrap}
+.strength-head .btn{min-height:44px}
+.extra-tag{display:inline-block;background:var(--bg);color:var(--muted);font-size:12px;padding:1px 6px;border-radius:8px;margin-left:6px;vertical-align:2px}
+.extra-remove{display:flex;justify-content:flex-end}
+.extra-remove .btn{color:var(--warn);min-height:44px}
+.extra-fields{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.extra-fields .adjust-field{min-width:0;margin:0}
+.add-extra-bottom{width:100%;min-height:48px}
+dialog{max-height:calc(100dvh - 32px);overflow-y:auto}
 </style>
 </head>
 <body>
@@ -216,6 +235,52 @@ h2.sec{font-family:var(--display);font-size:32px;margin:18px 0 6px}
     </div>
   </form>
 </dialog>
+<dialog id="cardioDlg" aria-labelledby="cardioTitle">
+  <form id="cardioForm">
+    <h2 id="cardioTitle">Cardio</h2>
+    <p>Log the completed cardio portion of this workout.</p>
+    <label class="adjust-field">Duration (minutes)
+      <input id="cardioMinutes" type="number" min="0.01" step="any" inputmode="decimal" required>
+    </label>
+    <label class="adjust-field" id="cardioLevelField" hidden>Elliptical level (optional)
+      <input id="cardioLevel" type="number" min="0" step="any" inputmode="decimal">
+    </label>
+    <div class="adjust-error" id="cardioError" role="alert"></div>
+    <div class="dlg-actions">
+      <button class="btn ghost" type="button" id="cardioRemove" hidden>Remove</button>
+      <button class="btn ghost" type="button" id="cardioCancel">Cancel</button>
+      <button class="btn" type="submit">Save cardio</button>
+    </div>
+  </form>
+</dialog>
+<dialog id="extraDlg" aria-labelledby="extraTitle">
+  <form id="extraForm">
+    <h2 id="extraTitle">Add extra exercise</h2>
+    <p>This adds an exercise to today's workout only.</p>
+    <label class="adjust-field">Exercise
+      <select id="extraExercise"></select>
+    </label>
+    <label class="adjust-field" id="extraCustomField" hidden>Exercise name
+      <input id="extraCustom" type="text" maxlength="80" autocomplete="off" placeholder="Enter exercise name">
+    </label>
+    <div class="extra-fields">
+      <label class="adjust-field">Sets
+        <input id="extraSets" type="number" min="1" max="30" step="1" inputmode="numeric" required value="3">
+      </label>
+      <label class="adjust-field">Reps per set
+        <input id="extraReps" type="number" min="1" max="1000" step="1" inputmode="numeric" required value="10">
+      </label>
+    </div>
+    <label class="adjust-field">Starting weight (0 for bodyweight)
+      <input id="extraWeight" type="number" min="0" step="any" inputmode="decimal" required>
+    </label>
+    <div class="adjust-error" id="extraError" role="alert"></div>
+    <div class="dlg-actions">
+      <button class="btn ghost" type="button" id="extraCancel">Cancel</button>
+      <button class="btn" type="submit">Add exercise</button>
+    </div>
+  </form>
+</dialog>
 <script>
 (() => {
 "use strict";
@@ -237,7 +302,7 @@ function defaultProgram(){
 const LS_KEY="peter-gym-v1";
 const clone=o=>JSON.parse(JSON.stringify(o));
 function freshState(){
-  return {v:2,maxes:{...DEFAULT_MAX},program:defaultProgram(),rest:90,cycle:1,week:1,day:"A",logs:{},adjustments:{},history:[],updatedAt:0};
+  return {v:2,maxes:{...DEFAULT_MAX},program:defaultProgram(),rest:90,cycle:1,week:1,day:"A",logs:{},adjustments:{},extras:[],nextExtraId:1,cardio:[],history:[],updatedAt:0};
 }
 let S=freshState();
 let tab="today";
@@ -263,12 +328,18 @@ function plan(week,dayKey){
     return {i,ex,heavy:it.heavy,sets:it.sets,reps:it.reps,w,plannedEx:it.ex,plannedW};
   });
 }
+function sessionItems(){
+  return plan(S.week,S.day).concat(S.extras.map(e=>{
+    const a=S.adjustments[e.id]||{};
+    return {i:e.id,ex:a.ex||e.ex,plannedEx:e.ex,plannedW:e.w,w:e.w,sets:e.sets,reps:e.reps,heavy:false,extra:true};
+  }));
+}
 function isDone(w,d){return S.history.some(h=>h.cycle===S.cycle&&h.week===w&&h.day===d)}
 function cycleFinished(){return isDone(lastWeek(),lastDay())}
 function hasLogs(){return Object.values(S.logs).some(a=>a&&a.some(Boolean))}
-function hasSessionChanges(){return hasLogs()||Object.keys(S.adjustments).length>0;}
+function hasSessionChanges(){return hasLogs()||Object.keys(S.adjustments).length>0||S.extras.length>0||S.cardio.length>0;}
 function hasExerciseLogs(it){return (S.logs[it.i]||[]).some(Boolean);}
-function clearSession(){S.logs={};S.adjustments={};}
+function clearSession(){S.logs={};S.adjustments={};S.extras=[];S.nextExtraId=1;S.cardio=[];}
 function nextWeight(it){
   const a=S.adjustments[it.i]||{};
   if(Number.isFinite(a.w)&&a.w>=0)return a.w;
@@ -307,6 +378,10 @@ function migrate(o){
   if(o.v!==2||!o.program||!o.maxes)return null;
   const state=Object.assign(freshState(),o);
   if(!state.adjustments||typeof state.adjustments!=="object"||Array.isArray(state.adjustments))state.adjustments={};
+  if(!Array.isArray(state.extras))state.extras=[];
+  if(!Array.isArray(state.cardio))state.cardio=[];
+  const maxExtraId=state.extras.reduce((n,e)=>Math.max(n,Number(String(e.id).replace(/^extra-/,""))||0),0);
+  state.nextExtraId=Math.max(maxExtraId+1,Number.isSafeInteger(state.nextExtraId)?state.nextExtraId:1);
   return state;
 }
 function loadLocal(){
@@ -350,7 +425,7 @@ function render(){
 
 /* ---------- today ---------- */
 function renderToday(){
-  const items=plan(S.week,S.day);
+  const items=sessionItems();
   const already=isDone(S.week,S.day);
   const weeks=P().ramp.map((_,i)=>i+1);
   app.append(h("header",{class:"session"},
@@ -364,6 +439,8 @@ function renderToday(){
   if(cycleFinished()){
     app.append(h("div",{class:"banner"},h("h3",null,"Cycle "+S.cycle+" done"),h("p",null,"Your results suggest new 10-rep maxes. Check them and start the next cycle."),h("button",{class:"btn",onclick:()=>{tab="plan";render();window.scrollTo(0,0);}},"Review new maxes")));
   }
+  renderCardio();
+  app.append(h("div",{class:"strength-head"},h("h2",null,"Strength"),h("button",{class:"btn ghost small",onclick:openExtra},"+ Add exercise")));
   app.append(h("p",{class:"hint"},"Adjust the weight before your next set. Tap a circle to log it; tap again to edit."));
   const ol=h("ol",{class:"ex"});
   items.forEach(it=>{
@@ -383,26 +460,27 @@ function renderToday(){
       }
       sets.push(h("button",{class:cls,"aria-label":"Set "+(s+1)+(e?", "+e.r+" reps at "+fmtW(e.w):", not done"),onclick:()=>tapSet(it,s)},label,alt));
     }
-    ol.append(h("li",{class:complete?"complete":""},
+    ol.append(h("li",{class:complete?"complete":"",id:"exercise-"+it.i},
       h("div",{class:"row1"},
-        h("div",{class:"name"},it.ex,it.heavy?h("span",{class:"heavy-tag"},"heavy"):null,h("small",null,it.sets+" × "+it.reps)),
+        h("div",{class:"name"},it.ex,it.heavy?h("span",{class:"heavy-tag"},"heavy"):null,it.extra?h("span",{class:"extra-tag"},"Extra"):null,h("small",null,it.sets+" × "+it.reps)),
         h("div",{class:"weight-controls"},
           h("button",{class:"weight-step", "aria-label":"Decrease "+it.ex+" next weight",onclick:()=>changeWeight(it,-1)},"−"+fmtW(P().step||5)),
           h("button",{class:"weight weight-value","aria-label":"Enter "+it.ex+" weight",onclick:()=>openAdjust(it)} ,fmtW(weight)),
           h("button",{class:"weight-step","aria-label":"Increase "+it.ex+" next weight",onclick:()=>changeWeight(it,1)},"+"+fmtW(P().step||5)))
       ),
       h("div",{class:"exercise-actions"},
-        h("span",{class:"target-note"},altered?(swapped?"Planned: "+it.plannedEx+" · ":"Planned: ")+fmtW(it.plannedW):"Next set weight"),
+        h("span",{class:"target-note"},it.extra?"Today only":altered?(swapped?"Planned: "+it.plannedEx+" · ":"Planned: ")+fmtW(it.plannedW):"Next set weight"),
         h("button",{class:"btn ghost small",onclick:()=>openAdjust(it)},hasExerciseLogs(it)?"Adjust weight":"Change exercise")),
-      h("div",{class:"sets"},sets)
+      h("div",{class:"sets"},sets),
+      it.extra?h("div",{class:"extra-remove"},h("button",{class:"btn ghost small",disabled:hasExerciseLogs(it)?"disabled":false,onclick:()=>removeExtra(it)},"Remove extra exercise")):null
     ));
   });
-  app.append(ol);
+  app.append(ol,h("button",{class:"btn ghost add-extra-bottom",onclick:openExtra},"+ Add extra exercise"));
   updateFinish();
 }
 function switchTo(w,d){
   if(w===S.week&&d===S.day)return;
-  if(hasSessionChanges()&&!confirm("Switching clears unfinished sets and today's adjustments. Switch anyway?"))return;
+  if(hasSessionChanges()&&!confirm("Switching clears today's unfinished sets, cardio, extra exercises and adjustments. Switch anyway?"))return;
   S.week=w;S.day=d;clearSession();save();render();
 }
 function tapSet(it,s){
@@ -412,6 +490,92 @@ function tapSet(it,s){
     save();render();startRest();return;
   }
   openDlg(it,s);
+}
+
+/* ---------- optional session cardio ---------- */
+const cardioDlg=document.getElementById("cardioDlg");
+const cardioMinutes=document.getElementById("cardioMinutes"),cardioLevel=document.getElementById("cardioLevel");
+const cardioLevelField=document.getElementById("cardioLevelField"),cardioError=document.getElementById("cardioError");
+let cardioCtx=null;
+function cardioName(type){return type==="elliptical"?"Elliptical":"Walk";}
+function cardioSummary(c){return fmtW(c.minutes)+" min"+(c.type==="elliptical"&&Number.isFinite(c.level)?" · Level "+fmtW(c.level):"");}
+function renderCardio(){
+  const card=h("section",{class:"card cardio-card","aria-label":"Cardio"},
+    h("div",{class:"cardio-head"},h("h2",null,"Cardio"),h("small",null,S.cardio.length?fmtW(S.cardio.reduce((n,c)=>n+c.minutes,0))+" min total":"Optional")),
+    h("div",{class:"cardio-buttons"},
+      h("button",{class:"btn ghost",onclick:()=>openCardio("elliptical")},"+ Elliptical"),
+      h("button",{class:"btn ghost",onclick:()=>openCardio("walk")},"+ Walk")));
+  S.cardio.forEach((c,i)=>card.append(h("div",{class:"cardio-entry"},
+    h("div",null,h("strong",null,cardioName(c.type)),h("small",null,cardioSummary(c))),
+    h("button",{class:"btn ghost small","aria-label":"Edit "+cardioName(c.type)+" entry "+(i+1),onclick:()=>openCardio(c.type,i)},"Edit"))));
+  app.append(card);
+}
+function openCardio(type,index=null){
+  if(type!=="elliptical"&&type!=="walk")return;
+  const c=index===null?null:S.cardio[index];
+  cardioCtx={type,index};
+  document.getElementById("cardioTitle").textContent=cardioName(type);
+  cardioMinutes.value=c?String(c.minutes):"";
+  cardioLevel.value=c&&type==="elliptical"&&Number.isFinite(c.level)?String(c.level):"";
+  cardioLevelField.hidden=type!=="elliptical";
+  cardioLevel.required=false;
+  document.getElementById("cardioRemove").hidden=index===null;
+  cardioError.textContent="";
+  cardioDlg.showModal();
+}
+document.getElementById("cardioCancel").onclick=()=>cardioDlg.close();
+document.getElementById("cardioRemove").onclick=()=>{
+  if(!cardioCtx||cardioCtx.index===null)return;
+  if(!confirm("Remove this cardio entry?"))return;
+  S.cardio.splice(cardioCtx.index,1);save();cardioDlg.close();rerender();
+};
+document.getElementById("cardioForm").onsubmit=ev=>{
+  ev.preventDefault();if(!cardioCtx)return;
+  const {type,index}=cardioCtx;
+  const minutes=Math.round(Number(cardioMinutes.value)*100)/100;
+  const level=Math.round(Number(cardioLevel.value)*100)/100;
+  if(!cardioMinutes.value||!Number.isFinite(minutes)||minutes<=0||(type==="elliptical"&&cardioLevel.value!==""&&(!Number.isFinite(level)||level<0))){
+    cardioError.textContent="Enter a positive duration"+(type==="elliptical"?" and, if provided, a non-negative level":"")+".";return;
+  }
+  const entry=type==="elliptical"&&cardioLevel.value!==""?{type,minutes,level}:{type,minutes};
+  if(index===null)S.cardio.push(entry);else S.cardio[index]=entry;
+  save();cardioDlg.close();rerender();
+};
+
+/* ---------- extra exercises for the current session ---------- */
+const extraDlg=document.getElementById("extraDlg"),extraSelect=document.getElementById("extraExercise");
+const extraCustom=document.getElementById("extraCustom"),extraCustomField=document.getElementById("extraCustomField");
+const extraSets=document.getElementById("extraSets"),extraReps=document.getElementById("extraReps"),extraWeight=document.getElementById("extraWeight"),extraError=document.getElementById("extraError");
+let extraNames=[];
+function openExtra(){
+  extraNames=[...new Set([...Object.keys(S.maxes),...S.history.flatMap(h=>(h.exercises||[]).filter(x=>x.extra).map(x=>x.ex)),...S.extras.map(x=>x.ex)])];
+  extraSelect.replaceChildren(h("option",{value:"",disabled:"disabled"},"Choose exercise"),...extraNames.map((n,i)=>h("option",{value:String(i)},n)),h("option",{value:"custom"},"New exercise…"));
+  extraSelect.value="";extraCustom.value="";extraCustomField.hidden=true;extraCustom.required=false;
+  extraSets.value="3";extraReps.value="10";extraWeight.value="";extraError.textContent="";
+  extraDlg.showModal();
+}
+extraSelect.onchange=()=>{
+  const custom=extraSelect.value==="custom";
+  extraCustomField.hidden=!custom;extraCustom.required=custom;extraWeight.value="";
+};
+document.getElementById("extraCancel").onclick=()=>extraDlg.close();
+document.getElementById("extraForm").onsubmit=ev=>{
+  ev.preventDefault();
+  const ex=extraSelect.value==="custom"?extraCustom.value.trim():extraSelect.value===""?null:extraNames[Number(extraSelect.value)];
+  const sets=Number(extraSets.value),reps=Number(extraReps.value),w=Math.round(Number(extraWeight.value)*100)/100;
+  if(!ex||!Number.isInteger(sets)||sets<1||sets>30||!Number.isInteger(reps)||reps<1||reps>1000||!extraWeight.value||!Number.isFinite(w)||w<0){
+    extraError.textContent="Choose an exercise and enter valid sets, reps and weight.";return;
+  }
+  const id="extra-"+S.nextExtraId++;
+  S.extras.push({id,ex,sets,reps,w});
+  save();extraDlg.close();rerender();
+  document.getElementById("exercise-"+id)?.scrollIntoView?.({block:"start",behavior:"auto"});
+};
+function removeExtra(it){
+  if(hasExerciseLogs(it))return;
+  S.extras=S.extras.filter(e=>e.id!==it.i);
+  delete S.logs[it.i];delete S.adjustments[it.i];
+  save();rerender();
 }
 
 /* ---------- today's exercise adjustments ---------- */
@@ -426,7 +590,7 @@ function openAdjust(it){
   const locked=hasExerciseLogs(it);
   const names=[...new Set([it.plannedEx,it.ex,...Object.keys(S.maxes)])];
   adjustCtx={it,names,locked};
-  document.getElementById("adjustNote").textContent=locked?"Exercise locked because sets are already logged. You can still change the next weight.":"Planned: "+it.plannedEx+" at "+fmtW(it.plannedW)+".";
+  document.getElementById("adjustNote").textContent=locked?"Exercise locked because sets are already logged. You can still change the next weight.":it.extra?"Extra exercise for today only.":"Planned: "+it.plannedEx+" at "+fmtW(it.plannedW)+".";
   adjustSelect.replaceChildren(...names.map((n,i)=>h("option",{value:String(i)},n)),h("option",{value:"custom"},"Other exercise…"));
   adjustSelect.value=String(names.indexOf(it.ex));
   adjustSelect.disabled=locked;
@@ -488,13 +652,14 @@ document.getElementById("dlgClear").onclick=()=>{S.logs[dlgCtx.it.i][dlgCtx.s]=n
 
 /* ---------- finish ---------- */
 const finishBtn=document.getElementById("finishBtn");
-function updateFinish(){finishBtn.disabled=!hasLogs();}
+function updateFinish(){finishBtn.disabled=!hasLogs()&&!S.cardio.length;}
 finishBtn.onclick=()=>{
-  const items=plan(S.week,S.day);
+  const items=sessionItems();
   const missing=items.reduce((n,it)=>n+it.sets-((S.logs[it.i]||[]).slice(0,it.sets).filter(Boolean).length),0);
   if(missing>0&&!confirm(missing+" set"+(missing>1?"s are":" is")+" not ticked. Save the workout anyway?"))return;
   const entry={cycle:S.cycle,week:S.week,day:S.day,date:new Date().toISOString(),pct:P().ramp[S.week-1],
-    exercises:items.map(it=>({ex:it.ex,plannedEx:it.plannedEx,plannedW:it.plannedW,heavy:it.heavy,reps:it.reps,sets:it.sets,w:it.ex===it.plannedEx?it.plannedW:((S.logs[it.i]||[]).find(Boolean)?.w??nextWeight(it)),log:Array.from({length:it.sets},(_,i)=>{const e=(S.logs[it.i]||[])[i];return e?{r:e.r,w:e.w}:null;})}))};
+    cardio:clone(S.cardio),
+    exercises:items.map(it=>({ex:it.ex,extra:!!it.extra,plannedEx:it.plannedEx,plannedW:it.plannedW,heavy:it.heavy,reps:it.reps,sets:it.sets,w:it.ex===it.plannedEx?it.plannedW:((S.logs[it.i]||[]).find(Boolean)?.w??nextWeight(it)),log:Array.from({length:it.sets},(_,i)=>{const e=(S.logs[it.i]||[])[i];return e?{r:e.r,w:e.w}:null;})}))};
   S.history=S.history.filter(x=>!(x.cycle===entry.cycle&&x.week===entry.week&&x.day===entry.day));
   S.history.push(entry);
   clearSession();
@@ -527,11 +692,12 @@ function renderHistory(){
       h("h3",null,"Cycle "+e.cycle+", week "+e.week+", day "+e.day),
       h("div",{class:"meta"},d.toLocaleDateString(undefined,{weekday:"short",day:"numeric",month:"short"})+(e.pct?", "+e.pct+"%":""))
     );
+    (e.cardio||[]).forEach(c=>card.append(h("div",{class:"hist-line"},h("span",null,cardioName(c.type)),h("span",{class:"r"},cardioSummary(c)))));
     e.exercises.forEach(x=>{
       const done=x.log.filter(Boolean);
       const miss=done.length<x.sets||done.some(s=>s.r<x.reps);
       const txt=done.length?x.log.map(s=>s?(s.w===x.w?s.r:s.r+"@"+fmtW(s.w)):"–").join(" / "):"skipped";
-      card.append(h("div",{class:"hist-line"},h("span",null,x.ex+(x.heavy?" heavy":"")+" "+fmtW(x.w),x.plannedEx&&x.plannedEx!==x.ex?h("small",{style:"display:block;color:var(--muted)"},"Instead of "+x.plannedEx+(Number.isFinite(x.plannedW)?" · "+fmtW(x.plannedW):"")):null),h("span",{class:"r"+(miss?" miss":"")},txt)));
+      card.append(h("div",{class:"hist-line"},h("span",null,x.ex+(x.heavy?" heavy":"")+" "+fmtW(x.w)+(x.extra?" (extra)":""),x.plannedEx&&x.plannedEx!==x.ex?h("small",{style:"display:block;color:var(--muted)"},"Instead of "+x.plannedEx+(Number.isFinite(x.plannedW)?" · "+fmtW(x.plannedW):"")):null),h("span",{class:"r"+(miss?" miss":"")},txt)));
     });
     app.append(card);
   });
@@ -542,7 +708,7 @@ function suggestMax(ex){
   // Heaviest weight this cycle where every set of a non-heavy exercise hit 10+ reps.
   let best=null;
   S.history.filter(e=>e.cycle===S.cycle).forEach(e=>e.exercises.forEach(x=>{
-    if(x.ex!==ex||(x.plannedEx&&x.plannedEx!==x.ex)||x.heavy||x.reps<10)return;
+    if(x.extra||x.ex!==ex||(x.plannedEx&&x.plannedEx!==x.ex)||x.heavy||x.reps<10)return;
     if(x.log.length<x.sets||x.log.some(s=>!s||s.r<x.reps))return;
     const w=Math.min(...x.log.map(s=>s.w));
     if(best===null||w>best)best=w;
@@ -570,7 +736,7 @@ function savePlan(){
   for(const d of p.days){if(!d.items.length){alert("Day "+d.key+" has no exercises. Add one or remove the day.");return;}}
   for(const ex of used){if(!(ex in draft.maxes)){alert(ex+" is missing from your exercise list.");return;}}
   if(p.ramp.some(x=>!(x>0))){alert("Every week needs a percentage above 0.");return;}
-  if(hasSessionChanges()&&!confirm("Saving clears unfinished sets and today's adjustments. Save anyway?"))return;
+  if(hasSessionChanges()&&!confirm("Saving clears today's unfinished sets, cardio, extra exercises and adjustments. Save anyway?"))return;
   S.program=clone(p);S.maxes=clone(draft.maxes);S.rest=draft.rest;
   clearSession();
   if(S.week>lastWeek())S.week=lastWeek();
@@ -704,7 +870,7 @@ function renderReview(){
   });
   app.append(card);
   app.append(h("button",{class:"btn",style:"width:100%;margin-bottom:10px",onclick:()=>{
-    if(!confirm("Start cycle "+(S.cycle+1)+" with these maxes?"))return;
+    if(!confirm("Start cycle "+(S.cycle+1)+" with these maxes?"+(hasSessionChanges()?" This clears the unfinished workout, including cardio and extra exercises.":"")))return;
     for(const ex in S.maxes)S.maxes[ex]=Math.max(0,Number(reviewVals[ex])||0);
     reviewVals=null;
     S.cycle++;S.week=1;S.day=dayKeys()[0];clearSession();draft=null;save();tab="today";render();window.scrollTo(0,0);
