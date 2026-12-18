@@ -62,7 +62,23 @@ ol.ex{list-style:none;margin:8px 0 0;padding:0}
 .name{font-weight:600;font-size:18px}
 .name small{display:block;font-weight:500;font-size:14px;color:var(--muted)}
 .heavy-tag{display:inline-block;font-size:12px;font-weight:600;padding:1px 7px;border-radius:99px;background:var(--plate);color:var(--plate-ink);margin-left:6px;vertical-align:2px}
-.weight{font-family:var(--display);font-weight:700;font-size:48px;line-height:.9;font-variant-numeric:tabular-nums}
+.weight{font-family:var(--display);font-weight:700;font-size:42px;line-height:1;font-variant-numeric:tabular-nums}
+.weight-controls{display:flex;align-items:center;gap:6px;flex:none}
+.weight-controls button{touch-action:manipulation}
+.weight-step{min-width:44px;height:44px;border:0;border-radius:10px;background:var(--bg);font-weight:600;font-size:15px}
+.weight-value{border:0;background:transparent;padding:5px 2px;min-width:56px}
+.exercise-actions{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:10px}
+.exercise-actions .btn{min-height:44px}
+.target-note{font-size:14px;color:var(--muted);font-variant-numeric:tabular-nums}
+.ex .sets{row-gap:20px;padding-bottom:12px}
+.ex .row1{align-items:center;flex-wrap:wrap}
+.ex .name{flex:1;min-width:100px;overflow-wrap:anywhere}
+.adjust-field{display:flex;flex-direction:column;gap:5px;margin:12px 0}
+.adjust-field select,.adjust-field input{width:100%;min-height:44px;border:1px solid var(--line);border-radius:10px;background:var(--bg);color:var(--ink);padding:8px 10px;font:inherit}
+.adjust-field[hidden]{display:none}
+.adjust-error{color:var(--warn);font-size:14px;min-height:1.4em}
+.hist-line>span:first-child{overflow-wrap:anywhere;min-width:0}
+.hist-line .r{flex-shrink:0;max-width:52%;overflow-wrap:anywhere}
 .sets{display:flex;gap:10px;margin-top:12px;flex-wrap:wrap}
 .set{width:52px;height:52px;border-radius:50%;border:3px solid var(--plate);background:transparent;font-family:var(--display);font-weight:700;font-size:20px;display:grid;place-items:center;line-height:1;position:relative;touch-action:manipulation}
 .set.done{background:var(--plate);color:var(--plate-ink)}
@@ -179,6 +195,27 @@ h2.sec{font-family:var(--display);font-size:32px;margin:18px 0 6px}
   </div>
 </dialog>
 
+<dialog id="adjustDlg" aria-labelledby="adjustTitle">
+  <form id="adjustForm">
+    <h2 id="adjustTitle">Adjust exercise</h2>
+    <p id="adjustNote"></p>
+    <label class="adjust-field">Exercise
+      <select id="adjustExercise"></select>
+    </label>
+    <label class="adjust-field" id="customField" hidden>Exercise name
+      <input id="customExercise" type="text" maxlength="80" autocomplete="off" placeholder="Enter exercise name">
+    </label>
+    <label class="adjust-field">Weight for remaining sets
+      <input id="adjustWeight" type="number" min="0" step="any" inputmode="decimal" required>
+    </label>
+    <p class="note">Today's workout only. Sets already logged and your permanent plan stay unchanged.</p>
+    <div class="adjust-error" id="adjustError" role="alert"></div>
+    <div class="dlg-actions">
+      <button class="btn ghost" type="button" id="adjustCancel">Cancel</button>
+      <button class="btn" type="submit">Apply</button>
+    </div>
+  </form>
+</dialog>
 <script>
 (() => {
 "use strict";
@@ -200,7 +237,7 @@ function defaultProgram(){
 const LS_KEY="peter-gym-v1";
 const clone=o=>JSON.parse(JSON.stringify(o));
 function freshState(){
-  return {v:2,maxes:{...DEFAULT_MAX},program:defaultProgram(),rest:90,cycle:1,week:1,day:"A",logs:{},history:[],updatedAt:0};
+  return {v:2,maxes:{...DEFAULT_MAX},program:defaultProgram(),rest:90,cycle:1,week:1,day:"A",logs:{},adjustments:{},history:[],updatedAt:0};
 }
 let S=freshState();
 let tab="today";
@@ -214,16 +251,38 @@ const getDay=k=>P().days.find(d=>d.key===k);
 const lastWeek=()=>P().ramp.length;
 const lastDay=()=>P().days[P().days.length-1].key;
 function roundW(x){const st=P().step||5;return Math.round(x/st+1e-6)*st;}
-const fmtW=w=>(Math.round(w*10)/10).toString();
+const fmtW=w=>(Math.round(w*100)/100).toString();
 function plan(week,dayKey){
   const d=getDay(dayKey);if(!d)return[];
   const pct=P().ramp[week-1]||100;
-  return d.items.map((it,i)=>({i,ex:it.ex,heavy:it.heavy,sets:it.sets,reps:it.reps,
-    w:roundW((S.maxes[it.ex]||0)*pct/100*(it.heavy?P().heavy/100:1))}));
+  return d.items.map((it,i)=>{
+    const a=S.adjustments[i]||{};
+    const ex=a.ex||it.ex;
+    const plannedW=roundW((S.maxes[it.ex]||0)*pct/100*(it.heavy?P().heavy/100:1));
+    const w=ex===it.ex?plannedW:roundW((S.maxes[ex]||0)*pct/100*(it.heavy?P().heavy/100:1));
+    return {i,ex,heavy:it.heavy,sets:it.sets,reps:it.reps,w,plannedEx:it.ex,plannedW};
+  });
 }
 function isDone(w,d){return S.history.some(h=>h.cycle===S.cycle&&h.week===w&&h.day===d)}
 function cycleFinished(){return isDone(lastWeek(),lastDay())}
 function hasLogs(){return Object.values(S.logs).some(a=>a&&a.some(Boolean))}
+function hasSessionChanges(){return hasLogs()||Object.keys(S.adjustments).length>0;}
+function hasExerciseLogs(it){return (S.logs[it.i]||[]).some(Boolean);}
+function clearSession(){S.logs={};S.adjustments={};}
+function nextWeight(it){
+  const a=S.adjustments[it.i]||{};
+  if(Number.isFinite(a.w)&&a.w>=0)return a.w;
+  const l=S.logs[it.i]||[];
+  for(let k=l.length-1;k>=0;k--)if(l[k])return l[k].w;
+  return it.w;
+}
+function setNextWeight(it,w){
+  S.adjustments[it.i]={...(S.adjustments[it.i]||{}),w};
+}
+function changeWeight(it,dir){
+  setNextWeight(it,Math.max(0,Math.round((nextWeight(it)+dir*(P().step||5))*100)/100));
+  save();rerender();
+}
 function advanceIfDone(){
   // Move to the next session not yet logged this cycle, if the current one is done.
   if(!isDone(S.week,S.day))return;
@@ -246,13 +305,15 @@ function migrate(o){
     o.v=2;
   }
   if(o.v!==2||!o.program||!o.maxes)return null;
-  return Object.assign(freshState(),o);
+  const state=Object.assign(freshState(),o);
+  if(!state.adjustments||typeof state.adjustments!=="object"||Array.isArray(state.adjustments))state.adjustments={};
+  return state;
 }
 function loadLocal(){
   try{const raw=localStorage.getItem(LS_KEY);if(raw){const m=migrate(JSON.parse(raw));if(m){S=m;}}}catch(e){}
   if(S.week>lastWeek())S.week=lastWeek();
   if(!getDay(S.day))S.day=dayKeys()[0];
-  advanceIfDone();
+  if(!hasSessionChanges())advanceIfDone();
   save(true);
 }
 function save(quiet){
@@ -303,11 +364,14 @@ function renderToday(){
   if(cycleFinished()){
     app.append(h("div",{class:"banner"},h("h3",null,"Cycle "+S.cycle+" done"),h("p",null,"Your results suggest new 10-rep maxes. Check them and start the next cycle."),h("button",{class:"btn",onclick:()=>{tab="plan";render();window.scrollTo(0,0);}},"Review new maxes")));
   }
-  app.append(h("p",{class:"hint"},"Tap a circle when you finish a set. Tap it again to change reps or weight."));
+  app.append(h("p",{class:"hint"},"Adjust the weight before your next set. Tap a circle to log it; tap again to edit."));
   const ol=h("ol",{class:"ex"});
   items.forEach(it=>{
     const l=S.logs[it.i]||[];
     const complete=l.filter(Boolean).length===it.sets;
+    const weight=nextWeight(it);
+    const swapped=it.ex!==it.plannedEx;
+    const altered=swapped||weight!==it.plannedW;
     const sets=[];
     for(let s=0;s<it.sets;s++){
       const e=l[s];
@@ -322,8 +386,14 @@ function renderToday(){
     ol.append(h("li",{class:complete?"complete":""},
       h("div",{class:"row1"},
         h("div",{class:"name"},it.ex,it.heavy?h("span",{class:"heavy-tag"},"heavy"):null,h("small",null,it.sets+" × "+it.reps)),
-        h("div",{class:"weight"},fmtW(it.w))
+        h("div",{class:"weight-controls"},
+          h("button",{class:"weight-step", "aria-label":"Decrease "+it.ex+" next weight",onclick:()=>changeWeight(it,-1)},"−"+fmtW(P().step||5)),
+          h("button",{class:"weight weight-value","aria-label":"Enter "+it.ex+" weight",onclick:()=>openAdjust(it)} ,fmtW(weight)),
+          h("button",{class:"weight-step","aria-label":"Increase "+it.ex+" next weight",onclick:()=>changeWeight(it,1)},"+"+fmtW(P().step||5)))
       ),
+      h("div",{class:"exercise-actions"},
+        h("span",{class:"target-note"},altered?(swapped?"Planned: "+it.plannedEx+" · ":"Planned: ")+fmtW(it.plannedW):"Next set weight"),
+        h("button",{class:"btn ghost small",onclick:()=>openAdjust(it)},hasExerciseLogs(it)?"Adjust weight":"Change exercise")),
       h("div",{class:"sets"},sets)
     ));
   });
@@ -332,19 +402,58 @@ function renderToday(){
 }
 function switchTo(w,d){
   if(w===S.week&&d===S.day)return;
-  if(hasLogs()&&!confirm("You've logged sets for this workout. Switching clears them. Switch anyway?"))return;
-  S.week=w;S.day=d;S.logs={};save();render();
+  if(hasSessionChanges()&&!confirm("Switching clears unfinished sets and today's adjustments. Switch anyway?"))return;
+  S.week=w;S.day=d;clearSession();save();render();
 }
 function tapSet(it,s){
   const l=S.logs[it.i]||(S.logs[it.i]=[]);
   if(!l[s]){
-    // Carry over a weight you changed on an earlier set of the same exercise.
-    let w=it.w;for(let k=s-1;k>=0;k--){if(l[k]){w=l[k].w;break;}}
-    l[s]={r:it.reps,w};
+    l[s]={r:it.reps,w:nextWeight(it)};
     save();render();startRest();return;
   }
   openDlg(it,s);
 }
+
+/* ---------- today's exercise adjustments ---------- */
+const adjustDlg=document.getElementById("adjustDlg");
+const adjustSelect=document.getElementById("adjustExercise");
+const customField=document.getElementById("customField");
+const customInput=document.getElementById("customExercise");
+const adjustWeight=document.getElementById("adjustWeight");
+const adjustError=document.getElementById("adjustError");
+let adjustCtx=null;
+function openAdjust(it){
+  const locked=hasExerciseLogs(it);
+  const names=[...new Set([it.plannedEx,it.ex,...Object.keys(S.maxes)])];
+  adjustCtx={it,names,locked};
+  document.getElementById("adjustNote").textContent=locked?"Exercise locked because sets are already logged. You can still change the next weight.":"Planned: "+it.plannedEx+" at "+fmtW(it.plannedW)+".";
+  adjustSelect.replaceChildren(...names.map((n,i)=>h("option",{value:String(i)},n)),h("option",{value:"custom"},"Other exercise…"));
+  adjustSelect.value=String(names.indexOf(it.ex));
+  adjustSelect.disabled=locked;
+  customField.hidden=true;customInput.value="";customInput.required=false;
+  adjustWeight.value=String(nextWeight(it));adjustError.textContent="";
+  adjustDlg.showModal();
+}
+adjustSelect.onchange=()=>{
+  const {it,names}=adjustCtx;const custom=adjustSelect.value==="custom";
+  customField.hidden=!custom;customInput.required=custom;
+  const ex=custom?null:names[Number(adjustSelect.value)];
+  // Different equipment needs an explicitly selected weight (unless it has a known max).
+  adjustWeight.value=ex===it.ex?String(nextWeight(it)):ex&&Object.prototype.hasOwnProperty.call(S.maxes,ex)?String(roundW(S.maxes[ex]*(P().ramp[S.week-1]||100)/100*(it.heavy?P().heavy/100:1))):"";
+  adjustError.textContent="";
+};
+document.getElementById("adjustCancel").onclick=()=>adjustDlg.close();
+document.getElementById("adjustForm").onsubmit=ev=>{
+  ev.preventDefault();
+  if(!adjustCtx)return;
+  const {it,names,locked}=adjustCtx;
+  const requested=locked?it.ex:adjustSelect.value==="custom"?customInput.value.trim():names[Number(adjustSelect.value)];
+  const w=Math.round(Number(adjustWeight.value)*100)/100;
+  if(!requested||adjustWeight.value===""||!Number.isFinite(w)||w<0){adjustError.textContent="Enter an exercise and a non-negative weight.";return;}
+  // Store a session-only adjustment, never mutate the plan or the maxes.
+  S.adjustments[it.i]={ex:requested,w};
+  save();adjustDlg.close();rerender();
+};
 
 /* ---------- set dialog ---------- */
 const dlg=document.getElementById("setDlg");
@@ -363,15 +472,17 @@ dlg.addEventListener("click",ev=>{
   if(b&&dlgCtx){
     const dir=+b.dataset.v;
     if(b.dataset.d==="r")dlgCtx.r=Math.max(0,dlgCtx.r+dir);
-    else dlgCtx.w=Math.max(0,Math.round((dlgCtx.w+dir*(P().step||5))*10)/10);
+    else dlgCtx.w=Math.max(0,Math.round((dlgCtx.w+dir*(P().step||5))*100)/100);
     paintDlg();return;
   }
   if(ev.target===dlg)dlg.close();
 });
 document.getElementById("dlgSave").onclick=()=>{
   const {it,s,r,w}=dlgCtx;const l=S.logs[it.i];
+  const changedWeight=l[s].w!==w;
   l[s]={r,w};
-  save();dlg.close();render();
+  if(changedWeight)setNextWeight(it,w);
+  save();dlg.close();rerender();
 };
 document.getElementById("dlgClear").onclick=()=>{S.logs[dlgCtx.it.i][dlgCtx.s]=null;save();dlg.close();render();};
 
@@ -383,10 +494,10 @@ finishBtn.onclick=()=>{
   const missing=items.reduce((n,it)=>n+it.sets-((S.logs[it.i]||[]).slice(0,it.sets).filter(Boolean).length),0);
   if(missing>0&&!confirm(missing+" set"+(missing>1?"s are":" is")+" not ticked. Save the workout anyway?"))return;
   const entry={cycle:S.cycle,week:S.week,day:S.day,date:new Date().toISOString(),pct:P().ramp[S.week-1],
-    exercises:items.map(it=>({ex:it.ex,heavy:it.heavy,reps:it.reps,sets:it.sets,w:it.w,log:(S.logs[it.i]||[]).slice(0,it.sets).map(e=>e?{r:e.r,w:e.w}:null)}))};
+    exercises:items.map(it=>({ex:it.ex,plannedEx:it.plannedEx,plannedW:it.plannedW,heavy:it.heavy,reps:it.reps,sets:it.sets,w:it.ex===it.plannedEx?it.plannedW:((S.logs[it.i]||[]).find(Boolean)?.w??nextWeight(it)),log:Array.from({length:it.sets},(_,i)=>{const e=(S.logs[it.i]||[])[i];return e?{r:e.r,w:e.w}:null;})}))};
   S.history=S.history.filter(x=>!(x.cycle===entry.cycle&&x.week===entry.week&&x.day===entry.day));
   S.history.push(entry);
-  S.logs={};
+  clearSession();
   advanceIfDone();
   stopRest();save();render();window.scrollTo(0,0);
 };
@@ -420,7 +531,7 @@ function renderHistory(){
       const done=x.log.filter(Boolean);
       const miss=done.length<x.sets||done.some(s=>s.r<x.reps);
       const txt=done.length?x.log.map(s=>s?(s.w===x.w?s.r:s.r+"@"+fmtW(s.w)):"–").join(" / "):"skipped";
-      card.append(h("div",{class:"hist-line"},h("span",null,x.ex+(x.heavy?" heavy":"")+" "+fmtW(x.w)),h("span",{class:"r"+(miss?" miss":"")},txt)));
+      card.append(h("div",{class:"hist-line"},h("span",null,x.ex+(x.heavy?" heavy":"")+" "+fmtW(x.w),x.plannedEx&&x.plannedEx!==x.ex?h("small",{style:"display:block;color:var(--muted)"},"Instead of "+x.plannedEx+(Number.isFinite(x.plannedW)?" · "+fmtW(x.plannedW):"")):null),h("span",{class:"r"+(miss?" miss":"")},txt)));
     });
     app.append(card);
   });
@@ -431,7 +542,7 @@ function suggestMax(ex){
   // Heaviest weight this cycle where every set of a non-heavy exercise hit 10+ reps.
   let best=null;
   S.history.filter(e=>e.cycle===S.cycle).forEach(e=>e.exercises.forEach(x=>{
-    if(x.ex!==ex||x.heavy||x.reps<10)return;
+    if(x.ex!==ex||(x.plannedEx&&x.plannedEx!==x.ex)||x.heavy||x.reps<10)return;
     if(x.log.length<x.sets||x.log.some(s=>!s||s.r<x.reps))return;
     const w=Math.min(...x.log.map(s=>s.w));
     if(best===null||w>best)best=w;
@@ -459,9 +570,9 @@ function savePlan(){
   for(const d of p.days){if(!d.items.length){alert("Day "+d.key+" has no exercises. Add one or remove the day.");return;}}
   for(const ex of used){if(!(ex in draft.maxes)){alert(ex+" is missing from your exercise list.");return;}}
   if(p.ramp.some(x=>!(x>0))){alert("Every week needs a percentage above 0.");return;}
-  if(hasLogs()&&!confirm("Saving clears the sets you've ticked in the current workout. Save anyway?"))return;
+  if(hasSessionChanges()&&!confirm("Saving clears unfinished sets and today's adjustments. Save anyway?"))return;
   S.program=clone(p);S.maxes=clone(draft.maxes);S.rest=draft.rest;
-  S.logs={};
+  clearSession();
   if(S.week>lastWeek())S.week=lastWeek();
   if(!getDay(S.day))S.day=dayKeys()[0];
   draft=null;save();paintTimer();rerender();
@@ -596,7 +707,7 @@ function renderReview(){
     if(!confirm("Start cycle "+(S.cycle+1)+" with these maxes?"))return;
     for(const ex in S.maxes)S.maxes[ex]=Math.max(0,Number(reviewVals[ex])||0);
     reviewVals=null;
-    S.cycle++;S.week=1;S.day=dayKeys()[0];S.logs={};draft=null;save();tab="today";render();window.scrollTo(0,0);
+    S.cycle++;S.week=1;S.day=dayKeys()[0];clearSession();draft=null;save();tab="today";render();window.scrollTo(0,0);
   }},"Start cycle "+(S.cycle+1)));
 }
 
