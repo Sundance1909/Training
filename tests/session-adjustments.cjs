@@ -20,7 +20,7 @@ function boot(initial){
  const localStorage={data:initial?JSON.stringify(initial):null,getItem(){return this.data},setItem(k,v){assert.equal(k,'peter-gym-v1');this.data=v}};
  const ctx={document,localStorage,window:{scrollY:0,scrollTo(){},addEventListener(){}},navigator:{},setInterval:()=>1,clearInterval(){},setTimeout:()=>1,confirm:()=>true,alert:m=>{throw Error(m)},console};
  vm.createContext(ctx);
- vm.runInContext(script.replace(/\}\)\(\);\s*$/, 'globalThis.api={state:()=>S,plan,sessionItems,openCardio,openExtra,removeExtra,nextWeight,changeWeight,tapSet,openAdjust,switchTo,suggestMax,renderHistory,save};})();'),ctx);
+ vm.runInContext(script.replace(/\}\)\(\);\s*$/, 'globalThis.api={state:()=>S,plan,sessionItems,openCardio,openExtra,removeExtra,changeSets,nextWeight,changeWeight,tapSet,openAdjust,switchTo,suggestMax,renderHistory,save};})();'),ctx);
  return {a:ctx.api,el,read:()=>JSON.parse(localStorage.data)};
 }
 let base=boot();let state=base.read();
@@ -110,3 +110,41 @@ ca.openCardio('walk');resumed2.el('cardioMinutes').value='3';resumed2.el('cardio
 assert.equal(resumed2.el('finishBtn').disabled,false);
 ca.switchTo(2,'A');assert.deepEqual(resumed2.read().cardio,[]);assert.deepEqual(resumed2.read().extras,[]);
 console.log('PASS: cardio top, durations, levels, cardio edits/removal, extra exercises, stable IDs, reload, history, reset, plan isolation and old workouts');
+
+let d=boot(state),da=d.a;
+const first=()=>da.sessionItems()[0], secondBlock=()=>da.sessionItems()[1];
+const planned=first().sets, secondPlanned=secondBlock().sets;
+const historyBefore=d.read().history;
+const original=d.read().program;
+da.tapSet(first(),0);da.tapSet(first(),1);
+da.changeSets(first(),1);da.changeSets(first(),1);
+assert.equal(first().sets,planned+2);assert.equal(secondBlock().sets,secondPlanned);
+assert.equal(d.read().logs[0].length,2);
+da.changeSets(first(),-1);assert.equal(first().sets,planned+1);
+da.openAdjust(first());d.el('adjustWeight').value='25';d.el('adjustForm').onsubmit(ev);
+assert.equal(first().sets,planned+1);assert.equal(da.nextWeight(first()),25);
+da.tapSet(first(),planned);
+da.changeSets(first(),-1);assert.equal(first().sets,planned+1); // logged bonus cannot be removed
+assert.equal(d.read().logs[0][planned].w,25);
+const ordinary=da.sessionItems()[1];
+for(let i=0;i<ordinary.sets;i++)da.tapSet(ordinary,i);
+da.changeSets(ordinary,1);da.changeWeight(ordinary,-1);da.tapSet(da.sessionItems()[1],ordinary.sets);
+const baseWeight=Math.min(...d.read().logs[1].slice(0,ordinary.sets).map(x=>x.w));
+da.openExtra();d.el('extraExercise').value='custom';d.el('extraExercise').onchange();d.el('extraCustom').value='Bonus';d.el('extraSets').value='1';d.el('extraReps').value='10';d.el('extraWeight').value='12';d.el('extraForm').onsubmit(ev);
+let bonus=da.sessionItems().find(x=>x.extra);
+da.changeSets(bonus,1);da.tapSet(da.sessionItems().find(x=>x.extra),1);
+d=boot(d.read());da=d.a;
+assert.equal(first().sets,planned+1);assert.equal(secondBlock().sets,secondPlanned+1);
+assert.equal(da.sessionItems().find(x=>x.extra).sets,2);
+assert.deepEqual(d.read().program,original);assert.deepEqual(d.read().history,historyBefore);
+d.el('finishBtn').onclick();
+const result=d.read(), last=result.history.at(-1);
+assert.equal(last.exercises[0].sets,planned+1);assert.equal(last.exercises[0].plannedSets,planned);
+assert.equal(last.exercises[0].log[planned].w,25);
+assert.equal(last.exercises[1].sets,secondPlanned+1);assert.equal(da.suggestMax('LP'),baseWeight);
+assert.equal(last.exercises.find(x=>x.extra).log[1].w,12);
+assert.deepEqual(result.adjustments,{});assert.deepEqual(result.program,original);assert.deepEqual(result.history.slice(0,-1),historyBefore);
+da.switchTo(2,'A');assert.equal(first().sets,planned);
+da.changeSets(first(),1);da.changeSets(first(),-1);assert.deepEqual(d.read().adjustments,{});
+da.changeSets(first(),1);da.switchTo(2,'B');assert.deepEqual(d.read().adjustments,{});
+console.log('PASS: added sets, separate exercise blocks, undo only unlogged bonus, weight changes, extra exercises, reload, history, plan isolation, max suggestions and session reset');
