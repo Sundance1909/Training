@@ -69,6 +69,8 @@ ol.ex{list-style:none;margin:8px 0 0;padding:0}
 .weight-value{border:0;background:transparent;padding:5px 2px;min-width:56px}
 .exercise-actions{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:10px}
 .exercise-actions .btn{min-height:44px}
+.set-actions{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.set-actions .btn{min-height:44px}
 .target-note{font-size:14px;color:var(--muted);font-variant-numeric:tabular-nums}
 .ex .sets{row-gap:20px;padding-bottom:12px}
 .ex .row1{align-items:center;flex-wrap:wrap}
@@ -332,7 +334,11 @@ function sessionItems(){
   return plan(S.week,S.day).concat(S.extras.map(e=>{
     const a=S.adjustments[e.id]||{};
     return {i:e.id,ex:a.ex||e.ex,plannedEx:e.ex,plannedW:e.w,w:e.w,sets:e.sets,reps:e.reps,heavy:false,extra:true};
-  }));
+  })).map(it=>{
+    const n=S.adjustments[it.i]?.addedSets;
+    const addedSets=Number.isSafeInteger(n)&&n>0?Math.min(n,30):0;
+    return {...it,baseSets:it.sets,sets:it.sets+addedSets,addedSets};
+  });
 }
 function isDone(w,d){return S.history.some(h=>h.cycle===S.cycle&&h.week===w&&h.day===d)}
 function cycleFinished(){return isDone(lastWeek(),lastDay())}
@@ -349,6 +355,23 @@ function nextWeight(it){
 }
 function setNextWeight(it,w){
   S.adjustments[it.i]={...(S.adjustments[it.i]||{}),w};
+}
+function canRemoveAddedSet(it){
+  return it.addedSets>0&&!(S.logs[it.i]||[])[it.sets-1];
+}
+function changeSets(it,dir){
+  const current=sessionItems().find(x=>x.i===it.i);
+  if(!current||(dir!==1&&dir!==-1))return;
+  if(dir===1&&current.addedSets>=30)return;
+  if(dir===-1&&!canRemoveAddedSet(current))return;
+  const a={...(S.adjustments[it.i]||{})};
+  const count=current.addedSets+dir;
+  if(count) a.addedSets=count;
+  else delete a.addedSets;
+  if(Object.keys(a).length) S.adjustments[it.i]=a;
+  else delete S.adjustments[it.i];
+  if(dir===-1&&S.logs[it.i]&&S.logs[it.i].length>=current.sets)S.logs[it.i].length=current.sets-1;
+  save();rerender();
 }
 function changeWeight(it,dir){
   setNextWeight(it,Math.max(0,Math.round((nextWeight(it)+dir*(P().step||5))*100)/100));
@@ -472,6 +495,9 @@ function renderToday(){
         h("span",{class:"target-note"},it.extra?"Today only":altered?(swapped?"Planned: "+it.plannedEx+" · ":"Planned: ")+fmtW(it.plannedW):"Next set weight"),
         h("button",{class:"btn ghost small",onclick:()=>openAdjust(it)},hasExerciseLogs(it)?"Adjust weight":"Change exercise")),
       h("div",{class:"sets"},sets),
+      h("div",{class:"set-actions"},
+        h("button",{class:"btn ghost small","aria-label":"Add set to "+it.ex+(it.heavy?" heavy":""),disabled:it.addedSets>=30?"disabled":false,onclick:()=>changeSets(it,1)},"+ Add set"),
+        canRemoveAddedSet(it)?h("button",{class:"btn ghost small","aria-label":"Remove last extra set from "+it.ex+(it.heavy?" heavy":""),onclick:()=>changeSets(it,-1)},"− Remove extra set"):null),
       it.extra?h("div",{class:"extra-remove"},h("button",{class:"btn ghost small",disabled:hasExerciseLogs(it)?"disabled":false,onclick:()=>removeExtra(it)},"Remove extra exercise")):null
     ));
   });
@@ -615,7 +641,7 @@ document.getElementById("adjustForm").onsubmit=ev=>{
   const w=Math.round(Number(adjustWeight.value)*100)/100;
   if(!requested||adjustWeight.value===""||!Number.isFinite(w)||w<0){adjustError.textContent="Enter an exercise and a non-negative weight.";return;}
   // Store a session-only adjustment, never mutate the plan or the maxes.
-  S.adjustments[it.i]={ex:requested,w};
+  S.adjustments[it.i]={...(S.adjustments[it.i]||{}),ex:requested,w};
   save();adjustDlg.close();rerender();
 };
 
@@ -659,7 +685,7 @@ finishBtn.onclick=()=>{
   if(missing>0&&!confirm(missing+" set"+(missing>1?"s are":" is")+" not ticked. Save the workout anyway?"))return;
   const entry={cycle:S.cycle,week:S.week,day:S.day,date:new Date().toISOString(),pct:P().ramp[S.week-1],
     cardio:clone(S.cardio),
-    exercises:items.map(it=>({ex:it.ex,extra:!!it.extra,plannedEx:it.plannedEx,plannedW:it.plannedW,heavy:it.heavy,reps:it.reps,sets:it.sets,w:it.ex===it.plannedEx?it.plannedW:((S.logs[it.i]||[]).find(Boolean)?.w??nextWeight(it)),log:Array.from({length:it.sets},(_,i)=>{const e=(S.logs[it.i]||[])[i];return e?{r:e.r,w:e.w}:null;})}))};
+    exercises:items.map(it=>({ex:it.ex,extra:!!it.extra,plannedEx:it.plannedEx,plannedW:it.plannedW,heavy:it.heavy,reps:it.reps,sets:it.sets,...(it.addedSets?{plannedSets:it.baseSets}:{}),w:it.ex===it.plannedEx?it.plannedW:((S.logs[it.i]||[]).find(Boolean)?.w??nextWeight(it)),log:Array.from({length:it.sets},(_,i)=>{const e=(S.logs[it.i]||[])[i];return e?{r:e.r,w:e.w}:null;})}))};
   S.history=S.history.filter(x=>!(x.cycle===entry.cycle&&x.week===entry.week&&x.day===entry.day));
   S.history.push(entry);
   clearSession();
@@ -709,8 +735,11 @@ function suggestMax(ex){
   let best=null;
   S.history.filter(e=>e.cycle===S.cycle).forEach(e=>e.exercises.forEach(x=>{
     if(x.extra||x.ex!==ex||(x.plannedEx&&x.plannedEx!==x.ex)||x.heavy||x.reps<10)return;
-    if(x.log.length<x.sets||x.log.some(s=>!s||s.r<x.reps))return;
-    const w=Math.min(...x.log.map(s=>s.w));
+    // Optional added sets do not change whether the prescribed sets met the planned target.
+    const count=x.plannedSets??x.sets;
+    const log=x.log.slice(0,count);
+    if(log.length<count||log.some(s=>!s||s.r<x.reps))return;
+    const w=Math.min(...log.map(s=>s.w));
     if(best===null||w>best)best=w;
   }));
   return best;
