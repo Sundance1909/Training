@@ -183,6 +183,9 @@ h2.sec{font-family:var(--display);font-size:32px;margin:18px 0 6px}
 .extra-fields .adjust-field{min-width:0;margin:0}
 .add-extra-bottom{width:100%;min-height:48px}
 dialog{max-height:calc(100dvh - 32px);overflow-y:auto}
+.bonus-controls{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:12px}
+.bonus-controls .btn{min-height:44px}
+.bonus-controls .note{margin:0;color:var(--muted)}
 </style>
 </head>
 <body>
@@ -283,6 +286,13 @@ dialog{max-height:calc(100dvh - 32px);overflow-y:auto}
     </div>
   </form>
 </dialog>
+<dialog id="bonusDlg" aria-labelledby="bonusTitle">
+<form id="bonusForm">
+<h2 id="bonusTitle">Extra session</h2><p id="bonusNote"></p>
+<label class="adjust-field">Start with <select id="bonusBase"></select></label>
+<p>Your regular workout stays unchanged. Adjust weights, remove exercises or add your own.</p>
+<div class="dlg-actions"><button class="btn ghost" type="button" id="bonusCancel">Cancel</button><button class="btn" type="submit">Start session</button></div>
+</form></dialog>
 <script>
 (() => {
 "use strict";
@@ -304,7 +314,7 @@ function defaultProgram(){
 const LS_KEY="peter-gym-v1";
 const clone=o=>JSON.parse(JSON.stringify(o));
 function freshState(){
-  return {v:2,maxes:{...DEFAULT_MAX},program:defaultProgram(),rest:90,cycle:1,week:1,day:"A",logs:{},adjustments:{},extras:[],nextExtraId:1,cardio:[],history:[],updatedAt:0};
+  return {v:2,maxes:{...DEFAULT_MAX},program:defaultProgram(),rest:90,cycle:1,week:1,day:"A",logs:{},adjustments:{},extras:[],nextExtraId:1,cardio:[],bonus:null,history:[],updatedAt:0};
 }
 let S=freshState();
 let tab="today";
@@ -331,7 +341,7 @@ function plan(week,dayKey){
   });
 }
 function sessionItems(){
-  return plan(S.week,S.day).concat(S.extras.map(e=>{
+  return (S.bonus?(S.bonus.base?plan(S.week,S.bonus.base).filter(it=>!S.bonus.omitted.includes(it.i)):[]):plan(S.week,S.day)).concat(S.extras.map(e=>{
     const a=S.adjustments[e.id]||{};
     return {i:e.id,ex:a.ex||e.ex,plannedEx:e.ex,plannedW:e.w,w:e.w,sets:e.sets,reps:e.reps,heavy:false,extra:true};
   })).map(it=>{
@@ -340,12 +350,39 @@ function sessionItems(){
     return {...it,baseSets:it.sets,sets:it.sets+addedSets,addedSets};
   });
 }
-function isDone(w,d){return S.history.some(h=>h.cycle===S.cycle&&h.week===w&&h.day===d)}
+function isDone(w,d){return S.history.some(h=>!h.bonus&&h.cycle===S.cycle&&h.week===w&&h.day===d)}
 function cycleFinished(){return isDone(lastWeek(),lastDay())}
 function hasLogs(){return Object.values(S.logs).some(a=>a&&a.some(Boolean))}
 function hasSessionChanges(){return hasLogs()||Object.keys(S.adjustments).length>0||S.extras.length>0||S.cardio.length>0;}
 function hasExerciseLogs(it){return (S.logs[it.i]||[]).some(Boolean);}
 function clearSession(){S.logs={};S.adjustments={};S.extras=[];S.nextExtraId=1;S.cardio=[];}
+function sessionSnapshot(){return clone({logs:S.logs,adjustments:S.adjustments,extras:S.extras,nextExtraId:S.nextExtraId,cardio:S.cardio});}
+function bonusEntries(){return S.history.filter(e=>e.bonus&&e.cycle===S.cycle&&e.week===S.week);}
+function startBonus(base){
+  if(S.bonus||(base!==""&&!getDay(base)))return;
+  const prefix=base?base+"+":"Extra";
+  const labels=new Set(bonusEntries().map(e=>e.day));
+  let label=prefix,n=2;
+  while(labels.has(label))label=prefix+(base?"":" ")+n++;
+  S.bonus={label,base,omitted:[],resume:sessionSnapshot()};
+  clearSession();stopRest();save();render();window.scrollTo(0,0);
+}
+function leaveBonus(){
+  if(!S.bonus)return;
+  const resume=S.bonus.resume;
+  clearSession();S.bonus=null;
+  if(resume)Object.assign(S,resume);
+}
+function cancelBonus(){
+  if(!S.bonus)return;
+  if(hasSessionChanges()&&!confirm("Discard this unfinished extra session? Your regular workout will be restored."))return;
+  leaveBonus();stopRest();save();render();window.scrollTo(0,0);
+}
+function omitBonusExercise(it){
+  if(!S.bonus||it.extra||hasExerciseLogs(it))return;
+  S.bonus.omitted.push(it.i);delete S.adjustments[it.i];delete S.logs[it.i];
+  save();rerender();
+}
 function nextWeight(it){
   const a=S.adjustments[it.i]||{};
   if(Number.isFinite(a.w)&&a.w>=0)return a.w;
@@ -379,7 +416,7 @@ function changeWeight(it,dir){
 }
 function advanceIfDone(){
   // Move to the next session not yet logged this cycle, if the current one is done.
-  if(!isDone(S.week,S.day))return;
+  if(S.bonus||!isDone(S.week,S.day))return;
   const keys=dayKeys();
   for(let w=S.week;w<=lastWeek();w++){
     for(const k of keys){
@@ -405,6 +442,11 @@ function migrate(o){
   if(!Array.isArray(state.cardio))state.cardio=[];
   const maxExtraId=state.extras.reduce((n,e)=>Math.max(n,Number(String(e.id).replace(/^extra-/,""))||0),0);
   state.nextExtraId=Math.max(maxExtraId+1,Number.isSafeInteger(state.nextExtraId)?state.nextExtraId:1);
+  if(state.bonus){
+    const b=state.bonus;
+    if(typeof b.label!=="string"||typeof b.base!=="string"||!b.resume||typeof b.resume!=="object")return null;
+    if(!Array.isArray(b.omitted))b.omitted=[];
+  }
   return state;
 }
 function loadLocal(){
@@ -449,22 +491,26 @@ function render(){
 /* ---------- today ---------- */
 function renderToday(){
   const items=sessionItems();
-  const already=isDone(S.week,S.day);
+  const already=!S.bonus&&isDone(S.week,S.day);
   const weeks=P().ramp.map((_,i)=>i+1);
   app.append(h("header",{class:"session"},
-    h("h1",null,"Week "+S.week+", day "+S.day),
-    h("p",null,"Cycle "+S.cycle+", week "+S.week+" of "+lastWeek()+", at "+P().ramp[S.week-1]+"% of your 10-rep maxes"+(already?". You've logged this one already.":"")),
-    h("div",{class:"picker"},
+    h("h1",null,"Week "+S.week+", "+(S.bonus?S.bonus.label:"day "+S.day)),
+    h("p",null,"Cycle "+S.cycle+", week "+S.week+" of "+lastWeek()+(S.bonus?" · Optional session":", at "+P().ramp[S.week-1]+"% of your 10-rep maxes")+(already?". You've logged this one already.":"")),
+    !S.bonus?h("div",{class:"picker"},
       h("div",{class:"seg",role:"group","aria-label":"Week"},weeks.map(w=>h("button",{"aria-pressed":S.week===w?"true":"false",class:dayKeys().every(d=>isDone(w,d))?"done":"",onclick:()=>switchTo(w,S.day)},String(w)))),
       h("div",{class:"seg",role:"group","aria-label":"Day"},dayKeys().map(d=>h("button",{"aria-pressed":S.day===d?"true":"false",class:isDone(S.week,d)?"done":"",onclick:()=>switchTo(S.week,d)},d)))
+    ):null,
+    h("div",{class:"bonus-controls"},
+      S.bonus?h("button",{class:"btn ghost small",onclick:cancelBonus},"Cancel extra session"):h("button",{class:"btn ghost small",onclick:openBonus},"+ Extra session"),
+      h("span",{class:"note"},S.bonus?"Returns to day "+S.day+" when finished":bonusEntries().length+" extra "+(bonusEntries().length===1?"session":"sessions")+" logged this week")
     )
   ));
-  if(cycleFinished()){
+  if(!S.bonus&&cycleFinished()){
     app.append(h("div",{class:"banner"},h("h3",null,"Cycle "+S.cycle+" done"),h("p",null,"Your results suggest new 10-rep maxes. Check them and start the next cycle."),h("button",{class:"btn",onclick:()=>{tab="plan";render();window.scrollTo(0,0);}},"Review new maxes")));
   }
   renderCardio();
   app.append(h("div",{class:"strength-head"},h("h2",null,"Strength"),h("button",{class:"btn ghost small",onclick:openExtra},"+ Add exercise")));
-  app.append(h("p",{class:"hint"},"Adjust the weight before your next set. Tap a circle to log it; tap again to edit."));
+  app.append(h("p",{class:"hint"},S.bonus&&!items.length?"Start with cardio or add any exercises you want.":"Adjust the weight before your next set. Tap a circle to log it; tap again to edit."));
   const ol=h("ol",{class:"ex"});
   items.forEach(it=>{
     const l=S.logs[it.i]||[];
@@ -498,13 +544,14 @@ function renderToday(){
       h("div",{class:"set-actions"},
         h("button",{class:"btn ghost small","aria-label":"Add set to "+it.ex+(it.heavy?" heavy":""),disabled:it.addedSets>=30?"disabled":false,onclick:()=>changeSets(it,1)},"+ Add set"),
         canRemoveAddedSet(it)?h("button",{class:"btn ghost small","aria-label":"Remove last extra set from "+it.ex+(it.heavy?" heavy":""),onclick:()=>changeSets(it,-1)},"− Remove extra set"):null),
-      it.extra?h("div",{class:"extra-remove"},h("button",{class:"btn ghost small",disabled:hasExerciseLogs(it)?"disabled":false,onclick:()=>removeExtra(it)},"Remove extra exercise")):null
+      it.extra?h("div",{class:"extra-remove"},h("button",{class:"btn ghost small",disabled:hasExerciseLogs(it)?"disabled":false,onclick:()=>removeExtra(it)},"Remove extra exercise")):S.bonus?h("div",{class:"extra-remove"},h("button",{class:"btn ghost small",disabled:hasExerciseLogs(it)?"disabled":false,onclick:()=>omitBonusExercise(it)},"Remove from extra session")):null
     ));
   });
   app.append(ol,h("button",{class:"btn ghost add-extra-bottom",onclick:openExtra},"+ Add extra exercise"));
   updateFinish();
 }
 function switchTo(w,d){
+  if(S.bonus)return;
   if(w===S.week&&d===S.day)return;
   if(hasSessionChanges()&&!confirm("Switching clears today's unfinished sets, cardio, extra exercises and adjustments. Switch anyway?"))return;
   S.week=w;S.day=d;clearSession();save();render();
@@ -517,6 +564,18 @@ function tapSet(it,s){
   }
   openDlg(it,s);
 }
+
+/* ---------- optional extra sessions ---------- */
+const bonusDlg=document.getElementById("bonusDlg"),bonusBase=document.getElementById("bonusBase");
+function openBonus(){
+  if(S.bonus)return;
+  bonusBase.replaceChildren(...dayKeys().map(k=>h("option",{value:k},k+"+ · Copy day "+k)),h("option",{value:""},"Blank · Choose your own exercises"));
+  bonusBase.value="";
+  document.getElementById("bonusNote").textContent="Add an optional workout to cycle "+S.cycle+", week "+S.week+". Your regular workout will be saved and restored afterward.";
+  bonusDlg.showModal();
+}
+document.getElementById("bonusCancel").onclick=()=>bonusDlg.close();
+document.getElementById("bonusForm").onsubmit=ev=>{ev.preventDefault();const base=bonusBase.value;bonusDlg.close();startBonus(base);};
 
 /* ---------- optional session cardio ---------- */
 const cardioDlg=document.getElementById("cardioDlg");
@@ -683,13 +742,13 @@ finishBtn.onclick=()=>{
   const items=sessionItems();
   const missing=items.reduce((n,it)=>n+it.sets-((S.logs[it.i]||[]).slice(0,it.sets).filter(Boolean).length),0);
   if(missing>0&&!confirm(missing+" set"+(missing>1?"s are":" is")+" not ticked. Save the workout anyway?"))return;
-  const entry={cycle:S.cycle,week:S.week,day:S.day,date:new Date().toISOString(),pct:P().ramp[S.week-1],
+  const entry={cycle:S.cycle,week:S.week,day:S.bonus?S.bonus.label:S.day,date:new Date().toISOString(),pct:S.bonus?null:P().ramp[S.week-1],...(S.bonus?{bonus:true,baseDay:S.bonus.base||null}:{}),
     cardio:clone(S.cardio),
     exercises:items.map(it=>({ex:it.ex,extra:!!it.extra,plannedEx:it.plannedEx,plannedW:it.plannedW,heavy:it.heavy,reps:it.reps,sets:it.sets,...(it.addedSets?{plannedSets:it.baseSets}:{}),w:it.ex===it.plannedEx?it.plannedW:((S.logs[it.i]||[]).find(Boolean)?.w??nextWeight(it)),log:Array.from({length:it.sets},(_,i)=>{const e=(S.logs[it.i]||[])[i];return e?{r:e.r,w:e.w}:null;})}))};
-  S.history=S.history.filter(x=>!(x.cycle===entry.cycle&&x.week===entry.week&&x.day===entry.day));
+  if(!entry.bonus)S.history=S.history.filter(x=>x.bonus||!(x.cycle===entry.cycle&&x.week===entry.week&&x.day===entry.day));
   S.history.push(entry);
-  clearSession();
-  advanceIfDone();
+  if(entry.bonus)leaveBonus();
+  else{clearSession();advanceIfDone();}
   stopRest();save();render();window.scrollTo(0,0);
 };
 
@@ -715,7 +774,7 @@ function renderHistory(){
   [...S.history].sort((a,b)=>b.date.localeCompare(a.date)).forEach(e=>{
     const d=new Date(e.date);
     const card=h("div",{class:"card"},
-      h("h3",null,"Cycle "+e.cycle+", week "+e.week+", day "+e.day),
+      h("h3",null,"Cycle "+e.cycle+", week "+e.week+", "+(e.bonus?e.day+" (extra session)":"day "+e.day)),
       h("div",{class:"meta"},d.toLocaleDateString(undefined,{weekday:"short",day:"numeric",month:"short"})+(e.pct?", "+e.pct+"%":""))
     );
     (e.cardio||[]).forEach(c=>card.append(h("div",{class:"hist-line"},h("span",null,cardioName(c.type)),h("span",{class:"r"},cardioSummary(c)))));
@@ -733,7 +792,7 @@ function renderHistory(){
 function suggestMax(ex){
   // Heaviest weight this cycle where every set of a non-heavy exercise hit 10+ reps.
   let best=null;
-  S.history.filter(e=>e.cycle===S.cycle).forEach(e=>e.exercises.forEach(x=>{
+  S.history.filter(e=>!e.bonus&&e.cycle===S.cycle).forEach(e=>e.exercises.forEach(x=>{
     if(x.extra||x.ex!==ex||(x.plannedEx&&x.plannedEx!==x.ex)||x.heavy||x.reps<10)return;
     // Optional added sets do not change whether the prescribed sets met the planned target.
     const count=x.plannedSets??x.sets;
@@ -760,6 +819,7 @@ function renderSaveBar(){
   }
 }
 function savePlan(){
+  if(S.bonus){alert("Finish or cancel the extra session before saving plan changes.");return;}
   const p=draft.program;
   const used=new Set(p.days.flatMap(d=>d.items.map(i=>i.ex)));
   for(const d of p.days){if(!d.items.length){alert("Day "+d.key+" has no exercises. Add one or remove the day.");return;}}
@@ -778,7 +838,7 @@ function numIn(val,onchg,opts){
 }
 
 function renderPlan(){
-  if(cycleFinished())renderReview();else reviewVals=null;
+  if(cycleFinished()&&!S.bonus)renderReview();else reviewVals=null;
   startDraft();
   const p=draft.program;
   const exNames=Object.keys(draft.maxes);
